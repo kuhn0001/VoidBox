@@ -4713,6 +4713,16 @@
                 collarFragmentLifetime: 12
             });
 
+            // Delayed game-world callbacks (boss loot, spawns, level-up expiry...) use runTimeout so a
+            // callback scheduled in one run can never fire into the next run after FLY AGAIN.
+            let runGeneration = 0;
+            function runTimeout(fn, ms) {
+                const generation = runGeneration;
+                return setTimeout(() => {
+                    if (generation === runGeneration) fn();
+                }, ms);
+            }
+
             const API_BASE = "https://leaderboard.voidboxllc.com/api";
             const withAlpha = (color, alpha) => {
                 if (!color) return `rgba(255,255,255,${alpha})`;
@@ -11681,7 +11691,7 @@
                 // Check if more artillery strikes are queued
                 if (asteroidTargeting.queue.length > 0) {
                     // Process next in queue after bombardment completes (2.5 second pause)
-                    setTimeout(() => {
+                    runTimeout(() => {
                         processNextArtilleryInQueue();
                     }, 2500);
                 } else {
@@ -14597,7 +14607,7 @@
                 function broadcastTransmission(message, delay = 0) {
                     if (!message) return;
                     if (delay > 0) {
-                        setTimeout(() => announce(message), delay);
+                        runTimeout(() => announce(message), delay);
                     } else {
                         announce(message);
                     }
@@ -15471,7 +15481,7 @@
                     if (!store.world.firstBossOrbsGifted && store.world.bosses === 0 && store.boss.name === 'VOID SENTINEL') {
                         spawnGoldenSentinelOrbs(3);
                         store.world.firstBossOrbsGifted = true;
-                        setTimeout(() => announce('📡 [Command Relay] "Collect GOLDEN ORBS to shatter the guardian!"'), 750);
+                        runTimeout(() => announce('📡 [Command Relay] "Collect GOLDEN ORBS to shatter the guardian!"'), 750);
                     }
 
                     const bossesDefeated = ensureFiniteNumber(store.world.bosses, 0);
@@ -15640,7 +15650,7 @@
                             
                             for (let t = 0; t < tombstoneCount; t++) {
                                 // Spawn with delay to stagger them
-                                setTimeout(() => {
+                                runTimeout(() => {
                                     if (!window.spawnTombstone) return;
                                     spawnTombstone(); // Uses random edge position
                                 }, 2000 + t * 1500); // Spawn at 2s, 3.5s, 5s intervals
@@ -20469,7 +20479,7 @@
                     if (awardPoint) store.player.pilotGenome = 'pending';
                     // Set flag to prevent premature resume during panel transition
                     window.progressionPanelPending = true;
-                    setTimeout(() => {
+                    runTimeout(() => {
                         showPilotSelect();
                         window.progressionPanelPending = false;
                     }, awardPoint ? 1000 : 0);
@@ -20478,7 +20488,7 @@
                     // Second+ boss with class selected but no subclass - open subclass select
                     // Set flag to prevent premature resume during panel transition
                     window.progressionPanelPending = true;
-                    setTimeout(() => {
+                    runTimeout(() => {
                         showSubclassSelect();
                         window.progressionPanelPending = false;
                     }, awardPoint ? 1500 : 0);
@@ -20487,7 +20497,7 @@
                     // Third+ boss with class and subclass - open skill tree
                     // Set flag to prevent premature resume during panel transition
                     window.progressionPanelPending = true;
-                    setTimeout(() => {
+                    runTimeout(() => {
                         showSkillTreeModal();
                         window.progressionPanelPending = false;
                     }, awardPoint ? 1500 : 0);
@@ -20664,7 +20674,7 @@
                 // collar gains). Instead, from the 2nd guardian on, an optional Collar Fragment drops:
                 // grab it to tighten the collar (tougher enemies, more gold and score) or let it fade.
                 if (store.world.bosses >= 2) {
-                    setTimeout(() => spawnCollarFragment(bossX + (Math.random() < 0.5 ? -90 : 90), bossY + 40), 2200);
+                    runTimeout(() => spawnCollarFragment(bossX + (Math.random() < 0.5 ? -90 : 90), bossY + 40), 2200);
                 }
             }
 
@@ -20686,16 +20696,16 @@
                 playSound('explosion');
                 if (isBoss) {
                     // Spawn regular powerups
-                    for (let i = 0; i < 5; i++) setTimeout(() => spawnPowerup(x, y), i * 300);
+                    for (let i = 0; i < 5; i++) runTimeout(() => spawnPowerup(x, y), i * 300);
                     
                     // Guaranteed boss-tier upgrade drop with delay
-                    setTimeout(() => {
+                    runTimeout(() => {
                         spawnUpgradePowerup(x + Math.random() * 60 - 30, y + Math.random() * 60 - 30, 'bossTier');
                         
                         // Luck gives small chance for bonus drop (33% of normal luck effectiveness)
                         const luckBonus = (store.player.luckBoost || 0) * 0.33;
                         if (Math.random() < luckBonus) {
-                            setTimeout(() => {
+                            runTimeout(() => {
                                 spawnUpgradePowerup(x + Math.random() * 80 - 40, y + Math.random() * 80 - 40, Math.random() < 0.5 ? 'midTier' : 'bossTier');
                             }, 800);
                         }
@@ -20768,14 +20778,14 @@
                 };
 
                 levelUpPulse();
-                setTimeout(levelUpPulse, 250);
+                runTimeout(levelUpPulse, 250);
 
                 // Store timeout ID to prevent multiple level-ups causing permanent bonuses
                 if (store.levelUpTimeoutId) {
                     clearTimeout(store.levelUpTimeoutId);
                 }
 
-                store.levelUpTimeoutId = setTimeout(() => {
+                store.levelUpTimeoutId = runTimeout(() => {
                     store.player.isInvincible = false;
                     store.player.speed -= speedBoost;
                     store.player.fireRate += fireRateBoost;
@@ -20857,7 +20867,22 @@
                     }
                 }
                 store.cubeBurglarId = null;
-                
+
+                // Bosses like VIBEMASTER draw into their own stage-level container, which was only
+                // destroyed on boss defeat, so dying mid-fight left the boss graphics on screen.
+                if (store.boss && store.boss.pixiContainer) {
+                    store.boss.pixiContainer.destroy({ children: true });
+                    store.boss.pixiContainer = null;
+                }
+                // Safety net: anything attached directly to the stage outside the five permanent
+                // layers belongs to the previous run.
+                if (pixiApp && pixiApp.stage) {
+                    const permanentLayers = new Set([particleContainer, flameContainer, bulletContainer, cubeBurglarContainer, bossContainer]);
+                    [...pixiApp.stage.children].forEach(child => {
+                        if (!permanentLayers.has(child)) child.destroy({ children: true });
+                    });
+                }
+
                 // Clear all enemy and entity arrays
                 store.boss = null;
                 store.enemies = [];
@@ -20889,6 +20914,38 @@
                 store.poisonPuddles = [];
                 store.goldenOrbs = [];
                 store.shadowEchoes = [];
+                // These were previously never cleared, so hazards, gibs, text and artillery from
+                // the last run carried into the next one until the page was refreshed.
+                store.mechPuddles = [];
+                store.tombstones = [];
+                store.temporalEchoes = [];
+                store.timeShards = [];
+                store.geminiSlowFields = [];
+                store.hunterLightningChains = [];
+                store.floatingTexts = [];
+                store.gibs = [];
+                store.elementSplashEffects = [];
+                store.vulnerabilityEvents = [];
+                store.asteroidBombardments = [];
+                // Emptying asteroidProjectiles lets the Three.js sync loop drop their meshes next frame
+                store.asteroidProjectiles = [];
+                // Crater smoke lives directly in the Three.js scene, so remove it explicitly
+                const threeSys = window.__threeAsteroidSystem;
+                if (Array.isArray(store.impactCraters)) {
+                    store.impactCraters.forEach(crater => {
+                        if (crater && crater.threeParticles) {
+                            if (threeSys && threeSys.asteroidGroup) threeSys.asteroidGroup.remove(crater.threeParticles);
+                            if (crater.threeParticles.geometry) crater.threeParticles.geometry.dispose();
+                            if (crater.threeParticles.material) crater.threeParticles.material.dispose();
+                            crater.threeParticles = null;
+                        }
+                    });
+                }
+                store.impactCraters = [];
+                // Cancel any artillery strike that was being aimed or queued
+                asteroidTargeting.active = false;
+                asteroidTargeting.confirmed = false;
+                asteroidTargeting.queue = [];
                 
                 // Clear champion/companion state
                 store.championMinions = [];
@@ -20971,6 +21028,13 @@
 
             function resetGame() {
                 console.log('🔄 RESET GAME initiated');
+                // Invalidate every runTimeout() scheduled during the previous run
+                runGeneration++;
+                window.progressionPanelPending = false;
+                if (store.levelUpTimeoutId) {
+                    clearTimeout(store.levelUpTimeoutId);
+                    store.levelUpTimeoutId = null;
+                }
                 
                 // First, comprehensively wipe all game state and visual artifacts
                 wipeGameState();
@@ -20993,6 +21057,8 @@
                     bosses: 0,
                     bossesAtPilotSelection: null,
                     lowHealthTutorialShown: false,
+                    isLowHealth: false,
+                    lastVoidReaperWave: 0,
                     mechForgeGoldTriggered: false,
                     mechForgePulseTimeout: null,
                     bossSpawnTime: 0,
@@ -29685,7 +29751,7 @@
                 
                 // Launch 3 waves of temporal spears in rapid succession toward player
                 for (let wave = 0; wave < 3; wave++) {
-                    setTimeout(() => {
+                    runTimeout(() => {
                         if (!b || b.dead) return;
                         const count = 5;
                         const speed = 320;
@@ -47288,10 +47354,10 @@
                         return;
                     }
 
-                    setTimeout(() => runSlashStep(index + 1, dest), legDelay);
+                    runTimeout(() => runSlashStep(index + 1, dest), legDelay);
                 };
 
-                setTimeout(() => runSlashStep(0, origin), initialDelay);
+                runTimeout(() => runSlashStep(0, origin), initialDelay);
                 return true;
             }
 
@@ -47477,7 +47543,7 @@
 
             function screenFlash(count, duration, color) {
                 for (let i = 0; i < count; i++) {
-                    setTimeout(() => {
+                    runTimeout(() => {
                         store.activeEffects.push(createEffect("screenFlash", 0, duration, color));
                     }, i * (duration / 2));
                 }
