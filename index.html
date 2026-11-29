@@ -4666,12 +4666,14 @@
 
     <script>
         (() => {
-            // Suppress non-critical console messages for performance
+            // Suppress non-critical console messages for performance (add ?debug to the URL to keep them)
             const originalError = console.error;
-            console.log = () => {};
-            console.info = () => {};
-            console.debug = () => {};
-            console.warn = () => {};
+            if (!new URLSearchParams(location.search).has('debug')) {
+                console.log = () => {};
+                console.info = () => {};
+                console.debug = () => {};
+                console.warn = () => {};
+            }
             // Keep console.error for critical debugging
             
             // --- CORE SETUP ---
@@ -4680,6 +4682,37 @@
             const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
             const q = (id) => document.getElementById(id);
             const CHAMPION_SYSTEM_ENABLED = false;
+
+            // --- BALANCE CURVES ---
+            // Single source of truth for how the game scales with wave number.
+            // Difficulty is authored here and does NOT react to how well the player is doing,
+            // so upgrades actually make the player stronger. The only extra difficulty knob is the
+            // collar, which the player raises voluntarily by grabbing Collar Fragments (risk: tougher
+            // enemies; reward: more gold and score).
+            const BALANCE = Object.freeze({
+                // Regular enemy HP multiplier: +10%/wave to wave 10, then +3%/wave
+                enemyHp: (wave) => wave <= 10 ? 1 + (wave - 1) * 0.10 : 1.9 + (wave - 10) * 0.03,
+                // Boss HP multiplier: flat to wave 5, then +30%/wave (6-15), +25%/wave (16-30), +20%/wave after
+                bossHp: (wave) => {
+                    if (wave <= 5) return 1;
+                    if (wave <= 15) return 1 + (wave - 5) * 0.3;
+                    if (wave <= 30) return 4 + (wave - 15) * 0.25;
+                    return 7.75 + (wave - 30) * 0.2;
+                },
+                // Regular enemy bullet damage: gentle 3% compounding to wave 10, then +2%/wave linear
+                enemyDamage: (wave) => wave <= 10 ? Math.pow(1.03, wave - 1) : Math.pow(1.03, 9) * (1 + (wave - 10) * 0.02),
+                // Boss attack damage: +6.5%/wave LINEAR (was 1.065^wave compounding: ~11.7x by wave 40, now ~3.5x)
+                bossDamage: (wave) => 1 + (wave - 1) * 0.065,
+                // Gold per kill multiplier: +5%/wave so income keeps pace with prices (~2x at wave 20, ~3x at wave 40)
+                killGold: (wave) => 1 + (wave - 1) * 0.05,
+                // Asteroid Artillery price: +10%/wave LINEAR (was 1.10^wave compounding: ~400 gold by wave 30, now ~97)
+                artilleryCost: (wave) => Math.floor(25 * (1 + (wave - 1) * 0.10)),
+                // Collar stacks gained per Collar Fragment pickup (before COLLAR_TARGET_GAIN_MULTIPLIER)
+                collarFragmentStacks: 1.75,
+                // Seconds a dropped Collar Fragment stays on the field before vanishing
+                collarFragmentLifetime: 12
+            });
+
             const API_BASE = "https://leaderboard.voidboxllc.com/api";
             const withAlpha = (color, alpha) => {
                 if (!color) return `rgba(255,255,255,${alpha})`;
@@ -9672,7 +9705,7 @@
                         const critBonus = e.killedByCrit ? 2.0 : 1.0;
                         
                         const scoreGain = Math.floor((Number.isFinite(e.score) ? e.score : 0) * collarBonus);
-                        const goldGain = Math.floor((Number.isFinite(e.gold) ? e.gold : 0) * collarBonus * critBonus);
+                        const goldGain = Math.floor((Number.isFinite(e.gold) ? e.gold : 0) * collarBonus * critBonus * BALANCE.killGold(store.world.wave));
                         
                         // Increase XP generation after 5th boss (wave 25+)
                         let xpBase = Number.isFinite(e.xp) ? e.xp : 0;
@@ -9693,7 +9726,6 @@
                         }
                         explode(e.x, e.y);
 
-                        applyRapidEnemyAdaptation(e, impactTime);
                     }
                 }
                 
@@ -11002,9 +11034,7 @@
                     cost: () => {
                         // 25 gold at wave 1, +10% per wave
                         const wave = store.world.wave;
-                        const baseCost = 25;
-                        const waveMultiplier = Math.pow(1.10, wave - 1);
-                        return Math.floor(baseCost * waveMultiplier);
+                        return BALANCE.artilleryCost(wave);
                     },
                     isPremium: true,
                     category: 'attack',
@@ -11017,9 +11047,7 @@
                         }
                         
                         const wave = store.world.wave;
-                        const baseCost = 25;
-                        const waveMultiplier = Math.pow(1.10, wave - 1);
-                        const cost = Math.floor(baseCost * waveMultiplier);
+                        const cost = BALANCE.artilleryCost(wave);
                         
                         if (getWorldGold() >= cost) {
                             // Deduct gold immediately (no refund needed)
@@ -11041,9 +11069,7 @@
                     },
                     desc: () => {
                         const wave = store.world.wave;
-                        const baseCost = 25;
-                        const waveMultiplier = Math.pow(1.10, wave - 1);
-                        const cost = Math.floor(baseCost * waveMultiplier);
+                        const cost = BALANCE.artilleryCost(wave);
                         const queuedCount = (typeof asteroidTargeting !== 'undefined') ? asteroidTargeting.queue.length : 0;
                         return `Skillshot: Target a path for devastating asteroid bombardment. 3 waves of destruction! Cost: ${cost} gold (Max 2 queued, ${2 - queuedCount} available)`;
                     }
@@ -12109,7 +12135,7 @@
                         
                         const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
                         const scoreGain = Math.floor((enemy.score || 0) * collarBonus);
-                        const goldGain = Math.floor((enemy.gold || 0) * collarBonus);
+                        const goldGain = Math.floor((enemy.gold || 0) * collarBonus * BALANCE.killGold(store.world.wave));
                         const xpGain = Math.floor((enemy.xp || 0) * collarBonus);
                         if (scoreGain) store.world.score += scoreGain;
                         if (goldGain) addWorldGold(goldGain);
@@ -12242,7 +12268,7 @@
                                     spawnGibs(enemy.x, enemy.y, enemy.color);
                                     const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
                                     const scoreGain = Math.floor((enemy.score || 0) * collarBonus);
-                                    const goldGain = Math.floor((enemy.gold || 0) * collarBonus);
+                                    const goldGain = Math.floor((enemy.gold || 0) * collarBonus * BALANCE.killGold(store.world.wave));
                                     const xpGain = Math.floor((enemy.xp || 0) * collarBonus);
                                     if (scoreGain) store.world.score += scoreGain;
                                     if (goldGain) addWorldGold(goldGain);
@@ -13041,7 +13067,7 @@
                     return;
                 }
                 if (typeKey === 'collar_fragment') {
-                    const collarGain = 1.75;
+                    const collarGain = BALANCE.collarFragmentStacks;
                     scheduleCollarIncrease(collarGain);
                     if (!store.activeEffects) {
                         store.activeEffects = [];
@@ -13050,7 +13076,7 @@
                         color: '#5df4d6',
                         duration: 0.55
                     }));
-                    announce(`Collar lattice reinforced +${collarGain.toFixed(1)} stacks!`);
+                    announce(`⛓️ COLLAR TIGHTENS +${collarGain.toFixed(1)}: enemies tougher, gold & score up!`);
                     return;
                 }
                 if (typeKey === 'cash') {
@@ -14837,7 +14863,7 @@
                     if (preemptive) {
                         const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
                         const baseGold = Number.isFinite(enemy.gold) ? enemy.gold : 0;
-                        const bonusGold = Math.max(2, Math.floor(baseGold * VOID_REAPER_CONFIG.preemptiveGoldBonus * collarBonus)); // Further reduced to 2 for balance
+                        const bonusGold = Math.max(2, Math.floor(baseGold * VOID_REAPER_CONFIG.preemptiveGoldBonus * collarBonus * BALANCE.killGold(store.world.wave))); // Further reduced to 2 for balance
                         const bonusScore = Math.floor((enemy.score || 0) * VOID_REAPER_CONFIG.bonusScoreRatio);
                         const bonusXp = Math.floor((enemy.xp || 0) * VOID_REAPER_CONFIG.bonusXpRatio);
                         if (bonusGold) addWorldGold(bonusGold);
@@ -15411,17 +15437,8 @@
                     store.world.pendingVoidReaper = null;
                     store.world.voidReaperWarningIssued = false;
 
-                    // Boss scaling with higher ceiling for late game challenge
-                    let bossHpScale;
-                    if (store.world.wave <= 5) {
-                        bossHpScale = 1; // No scaling for early bosses
-                    } else if (store.world.wave <= 15) {
-                        bossHpScale = 1 + (store.world.wave - 5) * 0.3; // +30% per wave 6-15
-                    } else if (store.world.wave <= 30) {
-                        bossHpScale = 1 + 10 * 0.3 + (store.world.wave - 15) * 0.25; // +25% per wave 16-30
-                    } else {
-                        bossHpScale = 1 + 10 * 0.3 + 15 * 0.25 + (store.world.wave - 30) * 0.2; // +20% per wave after 30
-                    }
+                    // Boss scaling (see BALANCE.bossHp)
+                    const bossHpScale = BALANCE.bossHp(store.world.wave);
 
                     store.boss = createBoss(bossHpScale);
                     applyBossTheme(store.boss);
@@ -15729,9 +15746,6 @@
                 // Create Boss class instance for DEATH ENGINE
                 if (boss.name === 'DEATH ENGINE') {
                     boss.skullRenderer = new Boss(ctx, boss.x, boss.y, boss.color);
-                    // Store collar stacks before Death Engine fight to restore them after
-                    store.world.deathEngineCollarStacks = store.world.collarStacks;
-                    store.world.deathEngineCollarTargetStacks = store.world.collarTargetStacks;
                 }
 
                 return boss;
@@ -15761,15 +15775,8 @@
                 }
                 let c = { ...baseCfg }; const wave = store.world.wave;
 
-                // FIXED: Much gentler health scaling to prevent unkillable enemies
-                // Old: Math.pow(1.075, wave) - exponential growth was too aggressive
-                // New: Linear growth with soft cap - REDUCED for better balance
-                let waveMultiplier;
-                if (wave <= 10) {
-                    waveMultiplier = 1 + (wave - 1) * 0.10; // +10% per wave early game (reduced from 15%)
-                } else {
-                    waveMultiplier = 1 + 9 * 0.10 + (wave - 10) * 0.03; // +3% per wave after wave 10 (reduced from 5%)
-                }
+                // Wave health scaling (see BALANCE.enemyHp)
+                const waveMultiplier = BALANCE.enemyHp(wave);
 
                 c.hp *= waveMultiplier * store.world.enemyHealthBonus;
                 
@@ -17422,7 +17429,8 @@
                         }
                     }
 
-                    if (p.magnetRadius > 0) {
+                    // Collar Fragments are an opt-in risk, so the magnet never pulls them in
+                    if (p.magnetRadius > 0 && powerup.type !== 'collar_fragment') {
                         const dx = p.x - powerup.x;
                         const dy = p.y - powerup.y;
                         const distSq = dx * dx + dy * dy;
@@ -18455,18 +18463,8 @@
                     store.world.powerupCooldown -= dt * (1 + (store.player.luckBoost * 2));
                 }
 
-                let base = store.world.wave < 200 ? 1.065 : 1.04;
-                // BETTER BALANCE: Even more gentle scaling
-                let dmgScale;
-                if (store.world.wave <= 10) {
-                    // Very gentle exponential growth for early game
-                    dmgScale = Math.pow(1.03, store.world.wave - 1); // Reduced from 1.05 to 1.03
-                } else {
-                    // Minimal linear scaling after wave 10
-                    const wave10Scale = Math.pow(1.03, 9); // ~1.3x at wave 10
-                    const veryGentleGrowth = (store.world.wave - 10) * 0.02; // Only +2% per wave after 10
-                    dmgScale = wave10Scale * (1 + veryGentleGrowth);
-                }
+                // Enemy bullet damage scaling (see BALANCE.enemyDamage)
+                let dmgScale = BALANCE.enemyDamage(store.world.wave);
                 // Apply collar bonus and late-game scaling to enemy damage
                 const collarBonus = calculateCollarBonus(sanitizeCollarStacks()); // Diminishing scaling per collar stack
                 const lateGameBonus = store.world.lateGameDamageScaling || 1;
@@ -20275,32 +20273,19 @@
                     if (store.world.waveStartTime > 0 && store.world.wave > 1) {
                         const waveClearTime = (performance.now() - store.world.waveStartTime) / 1000;
 
-                        // Guaranteed minimum collar stacks for any reasonable clear
-                        let collarStacksToAdd = 0;
+                        // Fast clears are rewarded (XP), never punished. Difficulty no longer reacts to
+                        // clear speed; the collar only rises when the player grabs a Collar Fragment.
                         sanitizeCollarStacks();
 
                         if (waveClearTime < 2) {
-                            // Ultra-instant clear: +9 collar stacks (addresses missing 9 stack issue)
-                            collarStacksToAdd = 9;
-                            store.world.enemyDensityBonus *= 1.15;
                             store.world.xpMultiplier *= 1.1;
-                            announce("💥 ULTRA-INSTANT CLEAR! COLLAR CRUSHES +9 💥");
+                            announce("💥 ULTRA-INSTANT CLEAR! XP +10% 💥");
                         } else if (waveClearTime < 4) {
-                            // Instant clear: +6 collar stacks
-                            collarStacksToAdd = 6;
-                            store.world.enemyDensityBonus *= 1.1;
                             store.world.xpMultiplier *= 1.07;
-                            announce("⚡ INSTANT WAVE CLEAR! COLLAR TIGHTENS +6 ⚡");
+                            announce("⚡ INSTANT WAVE CLEAR! XP +7% ⚡");
                         } else if (waveClearTime < 8) {
-                            // Fast clear: +3 collar stacks
-                            collarStacksToAdd = 3;
-                            store.world.enemyDensityBonus *= 1.05;
                             store.world.xpMultiplier *= 1.03;
-                            announce("⚡ FAST WAVE CLEAR! COLLAR TIGHTENS +3 ⚡");
-                        } else if (waveClearTime < 12) {
-                            // Normal clear: +1 collar stack
-                            collarStacksToAdd = 1;
-                            announce("⚡ COLLAR TIGHTENS +1 ⚡");
+                            announce("⚡ FAST WAVE CLEAR! XP +3% ⚡");
                         } else if (waveClearTime > 20) {
                             // Very slow clear: reset collar stacks (except during Death Engine fight)
                             const isDeathEngineFight = store.world.boss && store.world.boss.name === 'DEATH ENGINE';
@@ -20313,15 +20298,8 @@
                             }
                         }
 
-                        // Add collar stacks only after 2nd boss is defeated - let first two bosses play normally
-                        collarStacksToAdd = ensureFiniteNumber(collarStacksToAdd, 0);
-                        if (store.world.bosses >= 2) {
-                            if (collarStacksToAdd > 0) {
-                                scheduleCollarIncrease(collarStacksToAdd);
-                            } else {
-                                approachCollarTarget();
-                            }
-                        }
+                        // Ease any pending Collar Fragment gains in gradually
+                        approachCollarTarget();
                     }
 
                     store.world.wave++;
@@ -20519,117 +20497,6 @@
                 return false; // No progression available
             }
 
-            function applyRapidEnemyAdaptation(enemy, now = performance.now()) {
-                const world = store.world;
-                if (!world || !enemy) return;
-
-                const spawnAt = ensureFiniteNumber(enemy.spawnedAt, now);
-                const killTime = ensureFiniteNumber((now - spawnAt) / 1000, 0);
-                if (!Number.isFinite(killTime) || killTime <= 0 || killTime > 2.5) return;
-
-                const hits = ensureFiniteNumber(enemy.hitCount, 0);
-                const oneShot = hits <= 1;
-                const originX = ensureFiniteNumber(enemy.spawnX, enemy.x);
-                const originY = ensureFiniteNumber(enemy.spawnY, enemy.y);
-                const dx = ensureFiniteNumber(enemy.x, originX) - originX;
-                const dy = ensureFiniteNumber(enemy.y, originY) - originY;
-                const traveled = Math.hypot(dx, dy);
-                const travelThreshold = Math.max(100, (enemy.r || 12) * 4);
-
-                if (!oneShot) return;
-                if (traveled >= travelThreshold) return;
-                if ((store.world?.wave || 1) < 3) return;
-
-                const rawMultiplier = Math.min(12, Math.max(1.2, 6 / (Math.max(0.18, killTime) * 1.25)));
-                const appliedMultiplier = 1 + (rawMultiplier - 1) * 0.45; // Apply damping so scaling is gentler
-                const healthBaseline = ensureFiniteNumber(world.enemyHealthBonus, 1);
-                const densityBaseline = normalizeEnemyDensityBonus(world.enemyDensityBonus);
-                const bossCount = ensureFiniteNumber(world.bosses, 0);
-                const waveIndex = ensureFiniteNumber(world.wave, 1);
-
-                let dynamicCap;
-                if (bossCount <= 1) {
-                    dynamicCap = 1.6;
-                } else if (bossCount === 2) {
-                    dynamicCap = 1.9;
-                } else if (bossCount === 3) {
-                    dynamicCap = 2.2;
-                } else {
-                    dynamicCap = Math.min(3.0, 2.2 + (bossCount - 3) * 0.25);
-                }
-                dynamicCap += Math.min(0.5, Math.max(0, waveIndex - 12) * 0.02);
-                dynamicCap = Math.min(3.0, Math.max(1.2, dynamicCap));
-
-                const increaseTargetLinear = healthBaseline + Math.max(0, (appliedMultiplier - 1) * 0.28);
-                const increaseTargetScaled = healthBaseline * (1 + Math.max(0, (appliedMultiplier - 1) * 0.35));
-                const desiredUpper = Math.min(dynamicCap, Math.min(increaseTargetLinear, increaseTargetScaled));
-                const desiredLower = Math.min(dynamicCap, Math.max(1, desiredUpper));
-                const growthTarget = ensureFiniteNumber(desiredLower, healthBaseline);
-
-                let newHealthBonus = healthBaseline;
-                if (healthBaseline > growthTarget + 0.01) {
-                    const overshoot = healthBaseline - growthTarget;
-                    const dropStep = Math.max(0.04, Math.min(0.35, overshoot * 0.6));
-                    newHealthBonus = Math.max(growthTarget, healthBaseline - dropStep);
-                } else if (growthTarget > healthBaseline + 0.01) {
-                    const gain = growthTarget - healthBaseline;
-                    const riseStep = Math.max(0.02, Math.min(0.3, gain * 0.5));
-                    newHealthBonus = Math.min(dynamicCap, healthBaseline + riseStep);
-                }
-
-                newHealthBonus = Math.max(1, Math.min(dynamicCap, ensureFiniteNumber(newHealthBonus, healthBaseline)));
-
-                const currentDensity = densityBaseline;
-                let densityCap;
-                if (bossCount <= 1) {
-                    densityCap = 1.35;
-                } else if (bossCount === 2) {
-                    densityCap = 1.55;
-                } else if (bossCount === 3) {
-                    densityCap = 1.75;
-                } else {
-                    densityCap = 1.75 + (bossCount - 3) * 0.2;
-                }
-                densityCap += Math.min(0.35, Math.max(0, waveIndex - 15) * 0.02);
-                densityCap = Math.min(2.5, Math.max(1.2, densityCap));
-
-                const densityFloorBase = bossCount > 2 ? 0.95 : 0.85;
-                const densityFloor = Math.max(
-                    MIN_ENEMY_DENSITY_BONUS,
-                    Math.min(densityFloorBase, densityCap - 0.25)
-                );
-
-                const rawDensityGain = Math.max(0, appliedMultiplier - 1);
-                const densityGain = Math.min(0.45, rawDensityGain * 0.08);
-                let desiredDensity = Math.min(densityCap, currentDensity + densityGain);
-
-                if (newHealthBonus < healthBaseline - 0.01) {
-                    const healthDrop = Math.min(0.8, healthBaseline - newHealthBonus);
-                    const densityDropTarget = currentDensity - Math.max(0.05, healthDrop * 0.3);
-                    desiredDensity = Math.min(desiredDensity, densityDropTarget);
-                }
-
-                desiredDensity = Math.max(densityFloor, desiredDensity);
-
-                let newDensity = currentDensity;
-                if (desiredDensity > currentDensity + 0.01) {
-                    const riseStep = Math.max(0.015, Math.min(0.16, (desiredDensity - currentDensity) * 0.5));
-                    newDensity = Math.min(densityCap, currentDensity + riseStep);
-                } else if (desiredDensity < currentDensity - 0.01) {
-                    const dropStep = Math.max(0.02, Math.min(0.2, (currentDensity - desiredDensity) * 0.55));
-                    newDensity = Math.max(densityFloor, currentDensity - dropStep);
-                }
-
-                world.enemyHealthBonus = newHealthBonus;
-                world.enemyDensityBonus = normalizeEnemyDensityBonus(newDensity);
-                world.lastThreatScale = Math.max(world.lastThreatScale || 1, world.enemyHealthBonus);
-
-                if (now - world.lastEnemyOverdriveAnnounce > 1800) {
-                    announce(`⚠️ ENEMY OVERDRIVE x${appliedMultiplier.toFixed(2)} ⚠️`);
-                    world.lastEnemyOverdriveAnnounce = now;
-                }
-            }
-
             function handleBossDefeat() {
                 const activeBoss = store.boss;
                 const snapshot = activeBoss || store.lastBossSnapshot;
@@ -20702,16 +20569,13 @@
                 const now = performance.now();
                 const bossSpawnTime = ensureFiniteNumber(store.world.bossSpawnTime, now);
                 const fightDuration = ensureFiniteNumber((now - bossSpawnTime) / 1000, 0);
-                const rawRapidKillMultiplier = fightDuration > 0 && fightDuration <= 2 ? Math.min(30, Math.max(1.4, 10 / (Math.max(0.1, fightDuration) * 1.25))) : 1;
-                const bossOverdrive = rawRapidKillMultiplier > 1 ? 1 + (rawRapidKillMultiplier - 1) * 0.5 : 1;
-                store.world.lastBossRapidKillMultiplier = bossOverdrive;
 
                 // Use progression logic with point award
                 checkProgressionLogic(true);
 
                 const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
                 const scoreBonus = Math.floor(2000 * collarBonus);
-                const goldBonus = Math.floor(25 * collarBonus);
+                const goldBonus = Math.floor(25 * collarBonus * BALANCE.killGold(store.world.wave));
                 const xpBonus = Math.floor(100 * collarBonus);
                 if (scoreBonus) store.world.score += scoreBonus;
                 if (goldBonus) addWorldGold(goldBonus);
@@ -20796,119 +20660,26 @@
                     finalizeShadowChampionAfterBoss(bossX, bossY);
                 }
 
-                let healthBonusMultiplier = 1.0, announcedAdaptation = false;
-                // Calculate collar stacks to add based on boss kill speed (more generous)
-                let collarStacksToAdd = 0;
-                sanitizeCollarStacks();
+                // Boss kill speed no longer feeds difficulty (no more "GUARDIAN OVERDRIVE" / automatic
+                // collar gains). Instead, from the 2nd guardian on, an optional Collar Fragment drops:
+                // grab it to tighten the collar (tougher enemies, more gold and score) or let it fade.
+                if (store.world.bosses >= 2) {
+                    setTimeout(() => spawnCollarFragment(bossX + (Math.random() < 0.5 ? -90 : 90), bossY + 40), 2200);
+                }
+            }
 
-                if (fightDuration <= 2) {
-                    const world = store.world;
-                    const overdrive = Math.max(bossOverdrive, 1.35);
-                    collarStacksToAdd = Math.min(120, Math.max(10, Math.ceil(overdrive * 3.5)));
-                    announcedAdaptation = true;
-                    if (world) {
-                        const bossBaseline = ensureFiniteNumber(world.bossHealthBonus, 1);
-                        const enemyBaseline = ensureFiniteNumber(world.enemyHealthBonus, 1);
-                        const densityBaseline = normalizeEnemyDensityBonus(world.enemyDensityBonus);
-                        world.bossHealthBonus = Math.min(5.0, bossBaseline * overdrive); // Cap at 5x multiplier
-                        world.enemyHealthBonus = Math.min(2.5, enemyBaseline * (1 + (overdrive - 1) * 0.45)); // Cap at 2.5x multiplier
-                        world.enemyDensityBonus = normalizeEnemyDensityBonus(densityBaseline * (1 + (overdrive - 1) * 0.22));
-                    }
-                    if (world && world.wave >= 15) {
-                        world.consecutiveFastKills++;
-                        if (world.consecutiveFastKills === 1) { world.fastKillBonus = 0.20; } else { world.fastKillBonus *= 2; }
-                        healthBonusMultiplier = Math.max(1.4, 1.2 + (overdrive - 1) * 0.25 + world.fastKillBonus);
-                        announce(`STREAK x${world.consecutiveFastKills}! GUARDIAN OVERDRIVE!`);
-                    } else {
-                        healthBonusMultiplier = Math.max(1.4, 1.2 + (overdrive - 1) * 0.25);
-                        announce("GUARDIANS ADAPTING RAPIDLY!");
-                    }
-                    announce(`💥 COLLAR CRUSHES +${collarStacksToAdd} | NEXT GUARDIAN x${overdrive.toFixed(1)} 💥`);
-                } else if (fightDuration <= 5) {
-                    // Fast boss kill
-                    collarStacksToAdd = Math.max(8, Math.floor(12 - (fightDuration * 1.5)));
-                    announcedAdaptation = true;
-                    if (store.world.wave >= 15) {
-                        store.world.consecutiveFastKills++;
-                        if (store.world.consecutiveFastKills === 1) { store.world.fastKillBonus = 0.20; } else { store.world.fastKillBonus *= 2; }
-                        healthBonusMultiplier = 1.4 + store.world.fastKillBonus;
-                        announce(`STREAK x${store.world.consecutiveFastKills}! GUARDIAN OVERDRIVE!`);
-                    } else { healthBonusMultiplier = 1.4; announce("GUARDIANS ADAPTING RAPIDLY!"); }
-                    announce(`⚡ COLLAR TIGHTENS +${collarStacksToAdd} ⚡`);
-                } else if (fightDuration < 8) {
-                    // Decent boss kill
-                    collarStacksToAdd = Math.max(3, Math.floor(10 - fightDuration));
-                    announcedAdaptation = true;
-                    healthBonusMultiplier = 1.15;
-                    store.world.consecutiveFastKills = 0;
-                    store.world.fastKillBonus = 0;
-                    announce(`⚡ COLLAR TIGHTENS +${collarStacksToAdd} ⚡`);
-                } else if (fightDuration <= 10) {
-                    // Slow boss kill: minimal collar bonus
-                    collarStacksToAdd = 1;
-                    announcedAdaptation = true;
-                    healthBonusMultiplier = 1.05;
-                    store.world.consecutiveFastKills = 0;
-                    store.world.fastKillBonus = 0;
-                    announce(`⚡ COLLAR TIGHTENS +${collarStacksToAdd} ⚡`);
-                } else {
-                    // Very slow kill: reset collar stacks and boss adaptation (except for DEATH ENGINE)
-                    if (bossName !== 'DEATH ENGINE') {
-                        setCollarStacks(0);
-                        store.world.collarTargetStacks = 0;
-                        store.world.bossHealthBonus = 1;
-                        store.world.lastBossRapidKillMultiplier = 1;
-                        store.world.enemyHealthBonus = Math.max(1, store.world.enemyHealthBonus * 0.85);
-                        store.world.enemyDensityBonus = normalizeEnemyDensityBonus(store.world.enemyDensityBonus * 0.85);
-                        store.world.lastEnemyOverdriveAnnounce = 0;
-                        announce("🐢 BOSS STALEMATE - COLLAR RESET");
-                    } else {
-                        announce("THE DEATH ENGINE'S CURSE PERSISTS!");
-                    }
-                    store.world.consecutiveFastKills = 0;
-                    store.world.fastKillBonus = 0;
-                    healthBonusMultiplier = 1.0;
-                }
-
-                // Special handling for Death Engine - restore preserved collar stacks
-                if (bossName === 'DEATH ENGINE' && store.world.deathEngineCollarStacks !== undefined) {
-                    const originalStacks = ensureFiniteNumber(store.world.deathEngineCollarStacks, sanitizeCollarStacks());
-                    const originalTarget = ensureFiniteNumber(store.world.deathEngineCollarTargetStacks, originalStacks);
-                    setCollarStacks(Math.max(0, originalStacks));
-                    store.world.collarTargetStacks = Math.max(store.world.collarStacks, originalTarget); // No cap
-                    const addAfterRestore = ensureFiniteNumber(collarStacksToAdd, 0);
-                    if (addAfterRestore > 0) {
-                        scheduleCollarIncrease(addAfterRestore);
-                    } else {
-                        approachCollarTarget();
-                    }
-                    delete store.world.deathEngineCollarStacks; // Clean up
-                    delete store.world.deathEngineCollarTargetStacks;
-                } else {
-                    // Add collar stacks ONLY AFTER 2nd boss is defeated - collar tracking starts with 3rd boss
-                    collarStacksToAdd = ensureFiniteNumber(collarStacksToAdd, 0);
-                    if (store.world.bosses > 2) {
-                        if (collarStacksToAdd > 0) {
-                            scheduleCollarIncrease(collarStacksToAdd);
-                        } else {
-                            approachCollarTarget();
-                        }
-                    }
-                }
-                // FIXED: Don't permanently modify health bonuses - collar handles this dynamically
-                // Instead, only apply temporary density and XP bonuses based on performance
-                // Only apply density scaling after first boss is defeated
-                if (announcedAdaptation && store.world.bosses >= 1) {
-                    // Only apply density bonuses, not permanent health increases
-                    if (healthBonusMultiplier > 1.3) {
-                        store.world.enemyDensityBonus = normalizeEnemyDensityBonus(store.world.enemyDensityBonus * 1.15);
-                    } else if (healthBonusMultiplier > 1.1) {
-                        store.world.enemyDensityBonus = normalizeEnemyDensityBonus(store.world.enemyDensityBonus * 1.10);
-                    } else if (healthBonusMultiplier > 1.0) {
-                        store.world.enemyDensityBonus = normalizeEnemyDensityBonus(store.world.enemyDensityBonus * 1.05);
-                    }
-                    setTimeout(() => announce("GUARDIAN DEFEATED!"), 1000);
-                }
+            function spawnCollarFragment(x, y) {
+                if (!store.powerups) store.powerups = [];
+                store.powerups.push({
+                    x: clamp(x, 30, W - 30),
+                    y: clamp(y, 60, H - 60),
+                    r: 14,
+                    type: 'collar_fragment',
+                    vx: 0,
+                    vy: 0, // vx/vy opt it into the timed-lifetime path in stepPowerups
+                    life: BALANCE.collarFragmentLifetime
+                });
+                announce('⛓️ COLLAR FRAGMENT: grab it for more gold & score, but tougher enemies. Ignore it and it fades.');
             }
 
             function explode(x, y, isBoss = false, isSmall = false) {
@@ -22139,7 +21910,7 @@
                 store.world.cubeBurglarSpawnAttempts = 0;
                 store.world.cubeBurglarLastAttemptTime = now;
                 const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
-                const gold = Math.floor((enemy.gold || 0) * collarBonus);
+                const gold = Math.floor((enemy.gold || 0) * collarBonus * BALANCE.killGold(store.world.wave));
                 const xp = Math.floor((enemy.xp || 0) * collarBonus);
                 const score = Math.floor((enemy.score || 0) * collarBonus);
                 if (gold > 0) addWorldGold(gold);
@@ -24956,7 +24727,7 @@
                 if (allowRewards) {
                     const collarBonus = calculateCollarBonus(sanitizeCollarStacks());
                     const scoreGain = Math.floor((Number.isFinite(enemy.score) ? enemy.score : 0) * collarBonus);
-                    const goldGain = Math.floor((Number.isFinite(enemy.gold) ? enemy.gold : 0) * collarBonus);
+                    const goldGain = Math.floor((Number.isFinite(enemy.gold) ? enemy.gold : 0) * collarBonus * BALANCE.killGold(store.world.wave));
                     const xpGain = Math.floor((Number.isFinite(enemy.xp) ? enemy.xp : 0) * collarBonus);
                     if (scoreGain) store.world.score += scoreGain;
                     if (goldGain) addWorldGold(goldGain);
@@ -24969,8 +24740,6 @@
 
                 // Don't call explode() here - it plays duplicate explosion sound
                 // Enemy death sounds are already played in the bullet collision code
-                
-                applyRapidEnemyAdaptation(enemy, impactTime);
             }
 
             function resolvePlayerEnemyCollision(enemy, options = {}) {
@@ -33599,7 +33368,7 @@
             function stepBoss(dt) {
                 const b = store.boss;
                 b.t += dt;
-                const dmgScale = Math.pow(1.065, store.world.wave - 1);
+                const dmgScale = BALANCE.bossDamage(store.world.wave);
                 tickChampionBurn(b, dt);
                 tickChampionVoidMarks(b, dt);
                 
@@ -50348,7 +50117,6 @@
                         // Base voidmancer bonus applied during genome selection
                         break;
                 }
-                store.world.enemyHealthBonus *= 1.10;
 
                 p.multishot = preservedMultishot;
                 p.rearMultishot = preservedRearMultishot;
