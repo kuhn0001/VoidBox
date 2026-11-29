@@ -10,16 +10,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Audiowide&family=Orbitron:wght@500;700&display=block"
         rel="stylesheet" media="print" onload="this.media='all'" />
-    <!-- PixiJS v8 -->
-    <script src="https://pixijs.download/release/pixi.js"></script>
-    <script>
-        // Suppress PixiJS startup message
-        if (window.PIXI && PIXI.utils && PIXI.utils.skipHello) {
-            PIXI.utils.skipHello();
-        }
-
-        
-    </script>
+    <!-- PixiJS v8 (pinned so future releases can't break the game) -->
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@8.23.0/dist/pixi.min.js"></script>
     <title>Void Skies</title>
     <style>
         :root {
@@ -7831,7 +7823,6 @@
                     powerupCooldown: 0,
                     xpMultiplier: 1.0,
                     collarStacks: 0,
-                    collarTargetStacks: 0,
                     collarTargetStacks: 0,
                     lateGameDamageScaling: 1,
                     consecutiveFastKills: 0,
@@ -16099,7 +16090,7 @@
                     clusters[clusters.length - 1].push(...sortedSpecs.slice(cursor));
                 }
 
-                const baseDelay = options.baseDelay ?? (0.25 * WAVE_DURATION_SCALE);
+                const baseDelay = options.baseDelay ?? 0.25;
                 const jitterAmplitude = options.jitter ?? Math.max(0.02, baseDelay * 0.3);
                 const queue = store.waveSpawnQueue;
 
@@ -17850,7 +17841,7 @@
                     if (distSq < hitRadius * hitRadius) {
                         // Player hit by lightning!
                         if (!chain.hasHitPlayer) {
-                            hurtPlayer(chain.damage);
+                            takeDamage(chain.damage);
                             chain.hasHitPlayer = true; // Only hit once per chain
                             
                             // Visual feedback
@@ -30132,10 +30123,6 @@
                     phaseAnnouncements: { 2: false, 3: false }
                 };
 
-                state.rings = state.rings;
-                state.threads = state.threads;
-                state.guardians = state.guardians;
-
                 store.vibemasterRings = state.rings;
                 store.vibemasterThreads = state.threads;
                 store.vibemasterGuardians = state.guardians;
@@ -32457,8 +32444,8 @@
                         b.safeZoneY = H * 0.5;
                         b.safeZoneChanges = 0;
                     }
-                    // Phase 2: Disappear phase with train bullets
-                    else if (b.disappearPhase) {
+                    // Phase 2: Disappear phase with train bullets (first vanish only; enraged vanish handled below)
+                    else if (b.disappearPhase && !b.hasDoneSecondDisappear) {
                         const disappearTime = (performance.now() - b.disappearStartTime) / 1000;
 
                         // Spawn train bullets continuously - 2 chunks moving opposite directions with safe zone in middle
@@ -35886,23 +35873,16 @@
                             t.skullRenderer.update();
                             t.skullRenderer.draw();
                         } else {
-                            // Fallback to original drawing if skullRenderer is missing (shouldn't happen)
-                            const skullWidth = t.r * 2;
-                            const skullHeight = t.r * 2.8;
-
-                            // Calculate mouth openness for animation
-                            let mouthOpenness = 0;
-                            if (t.isLaughing) {
-                                const elapsedTime = performance.now() - t.laughStartTime;
-                                mouthOpenness = Math.abs(Math.sin(elapsedTime * 0.005)) * 7;
-                            }
-
-                            // Draw all parts of the skull ship (pass boss color for red final phase)
+                            // Fallback if skullRenderer is missing (shouldn't happen): simple placeholder
+                            // (the old drawSkull* helpers no longer exist and would throw)
                             const skullColor = t.color || '#e54d24';
-                            drawSkullHorns(ctx, skullWidth, skullHeight, skullColor);
-                            drawSkullMain(ctx, skullWidth, skullHeight, skullColor);
-                            drawSkullFace(ctx, skullWidth, skullHeight, mouthOpenness, skullColor);
-                            drawSkullWeathering(ctx, skullWidth, skullHeight, skullColor);
+                            ctx.fillStyle = addAlpha(skullColor, 0.67);
+                            ctx.strokeStyle = skullColor;
+                            ctx.lineWidth = 3;
+                            ctx.beginPath();
+                            ctx.arc(0, 0, t.r, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.stroke();
                         }
                     } else {
                         // Original GEOMETRON drawing code
