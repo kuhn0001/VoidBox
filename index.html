@@ -4228,8 +4228,8 @@
         }
       }
     </script>
-    <!-- DECEMBER HOLIDAY THEME: snow, garland, lights, bells and holly over the console UI.
-         Enabled automatically in December (body.holiday-xmas); force with ?xmas=1 or ?xmas=0. -->
+    <!-- HOLIDAY THEME: snow, garland, lights, bells and holly over the console UI.
+         Enabled automatically Nov 30 - Dec 31 (body.holiday-xmas); force with ?xmas=1 or ?xmas=0. -->
     <style id="holiday-theme">
         body.holiday-xmas {
             --x-garland: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='14' viewBox='0 0 48 14'%3E%3Cpath d='M0 7 Q12 3 24 7 T48 7' stroke='%23134a22' stroke-width='6' fill='none'/%3E%3Cg stroke='%23338f41' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M2 6l-2-4M6 5l1-4M10 5l-2 5M14 5l2-4M18 6l-1 5M22 6l2-5M26 8l-2 5M30 8l2-5M34 9l-1 5M38 8l2 5M42 7l-2-5M46 7l2 4'/%3E%3C/g%3E%3Cg stroke='%2357b860' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M4 7l2 3M12 5l-1-3M20 7l2 3M28 9l-1-4M36 9l2 3M44 7l-1-4'/%3E%3C/g%3E%3Ccircle cx='12' cy='6' r='1.7' fill='%23e02828'/%3E%3Ccircle cx='14.3' cy='7.4' r='1.4' fill='%23e02828'/%3E%3Ccircle cx='36' cy='9.6' r='1.7' fill='%23e02828'/%3E%3C/svg%3E");
@@ -4441,10 +4441,12 @@
 
 <body>
     <script>
-        // December holiday theme: on for all of December, override with ?xmas=1 / ?xmas=0
+        // Holiday theme: on from November 30 through December 31, override with ?xmas=1 / ?xmas=0
         (function () {
             var flag = new URLSearchParams(location.search).get('xmas');
-            var on = flag !== null ? flag !== '0' : new Date().getMonth() === 11;
+            var today = new Date();
+            var inSeason = today.getMonth() === 11 || (today.getMonth() === 10 && today.getDate() >= 30);
+            var on = flag !== null ? flag !== '0' : inSeason;
             if (!on) return;
             document.body.classList.add('holiday-xmas');
             var snow = document.createElement('div');
