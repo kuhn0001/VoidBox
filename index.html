@@ -5219,6 +5219,17 @@
                                     <span class="slider"></span>
                                 </label>
                             </div>
+                            <div class="shop-control-block">
+                                <div class="shop-control-copy">
+                                    <div class="shop-control-title">Auto-Buy</div>
+                                    <div class="shop-control-desc">Automatically spend gold on essential upgrades
+                                        while you fly.</div>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="shopAutoBuyToggle">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
                         </div>
 
                         <div class="shop-view-tabs">
@@ -8248,10 +8259,12 @@
                 }
             })();
 
+            // Auto-buy is on by default and only changes via the Upgrade Hangar switch.
+            // (The old 'voidAutoForge' key was written silently on first manual purchase, so it is ignored.)
             const storedAutoForgeEnabled = (() => {
                 try {
                     if (!window.localStorage) return true;
-                    const value = window.localStorage.getItem('voidAutoForge');
+                    const value = window.localStorage.getItem('voidAutoBuy');
                     if (value === null) return true;
                     const normalized = value.toLowerCase();
                     if (normalized === 'off' || normalized === '0' || normalized === 'false') return false;
@@ -24583,13 +24596,6 @@
                 scoreNum.textContent = store.world.score;
                 const worldGold = getWorldGold();
                 goldNum.textContent = worldGold;
-                const mechForgeBtn = q('shopBtn');
-                if (mechForgeBtn) {
-                    const label = store.world.autoForgeEnabled ? 'UPGRADE HANGAR (AUTO)' : 'UPGRADE HANGAR';
-                    if (mechForgeBtn.textContent !== label) {
-                        mechForgeBtn.textContent = label;
-                    }
-                }
                 const nextForgePrompt = store.world.nextMechForgePrompt ?? 135;
                 if (worldGold >= nextForgePrompt && !store.world.mechForgePromptActive) {
                     triggerMechForgeGoldMilestone();
@@ -38391,17 +38397,6 @@
                     }
                     store.world.totalForgeSpend = (store.world.totalForgeSpend || 0) + cost;
                     
-                    // Silently disable auto-purchase once user demonstrates shop knowledge
-                    // (Only if this was a manual purchase, not an auto-forge decision)
-                    if (!options.silent && !options.isAutoForge && store.world.autoForgeEnabled) {
-                        store.world.autoForgeEnabled = false;
-                        store.world.autoForgeDecisionTimer = null;
-                        try {
-                            if (window.localStorage) {
-                                window.localStorage.setItem('voidAutoForge', 'off');
-                            }
-                        } catch (err) { }
-                    }
                     
                     if (!options.silent) {
                         requestAnimationFrame(() => showShop());
@@ -38717,6 +38712,7 @@
                     powerupTab = q('shopTabPowerups'),
                     upgradeTab = q('shopTabUpgrades'),
                     mobileToggle = q('shopMobileToggle'),
+                    autoBuyToggle = q('shopAutoBuyToggle'),
                     gameMenuBtn = q('shopGameMenuBtn');
 
                 const mechMenu = q('mechForgeMenuPanel');
@@ -38742,6 +38738,20 @@
                         try {
                             if (window.localStorage) {
                                 window.localStorage.setItem('mobileControlsEnabled', enabled ? 'true' : 'false');
+                            }
+                        } catch (err) { }
+                    };
+                }
+
+                if (autoBuyToggle) {
+                    autoBuyToggle.checked = !!store.world.autoForgeEnabled;
+                    autoBuyToggle.onchange = () => {
+                        const enabled = !!autoBuyToggle.checked;
+                        store.world.autoForgeEnabled = enabled;
+                        store.world.autoForgeDecisionTimer = null;
+                        try {
+                            if (window.localStorage) {
+                                window.localStorage.setItem('voidAutoBuy', enabled ? 'on' : 'off');
                             }
                         } catch (err) { }
                     };
